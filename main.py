@@ -8,6 +8,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ChatMemberStatus
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import (
     CallbackQuery,
@@ -23,7 +24,6 @@ from aiogram.types import (
 TOKEN = os.getenv("BOT_TOKEN", "SIZNING_BOT_TOKENINGIZNI_SHU_YERGA_YOZING")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8371392099"))
 
-# Boshlang'ich matnlar (keyin admin paneldan o'zgartiriladi)
 DEFAULT_CARD_INFO = (
     "Karta raqami: 8600 0000 0000 0000\n"
     "Karta egasi: Ism Familiya\n"
@@ -34,7 +34,7 @@ DEFAULT_ABOUT_TEXT = (
     "📚 Ushbu bot Kitobxonlik tanlovi ishtirokchilarini ro'yxatga olish uchun yaratilgan.\n\n"
     "📌 Bot qanday ishlaydi?\n"
     "1. Ro'yxatdan o'tish uchun avval to'lov cheki yuboriladi.\n"
-    "2. So'ng ism-familiya, telefon raqam, maktab va sinf ma'lumotlari kiritiladi.\n"
+    "2. Admin to'lov chekini tasdiqlaganidan so'ng ism-familiya, telefon raqam, maktab va sinf kiritiladi.\n"
     "3. Ro'yxatdan o'tgach, ma'lumotlaringizni «✏️ Ma'lumotlarni tahrirlash» tugmasi orqali o'zgartirishingiz mumkin.\n"
     "4. Tanlovga oid barcha e'lonlar shu bot orqali yuboriladi."
 )
@@ -58,10 +58,18 @@ def init_db():
             phone TEXT,
             school TEXT,
             grade TEXT,
-            registered INTEGER DEFAULT 0
+            registered INTEGER DEFAULT 0,
+            payment_status TEXT DEFAULT 'none'
         )
     """
     )
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN payment_status TEXT DEFAULT 'none'")
+    except sqlite3.OperationalError:
+        pass
+
+    cursor.execute("UPDATE users SET payment_status = 'approved' WHERE registered = 1")
+
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS channels (
@@ -110,11 +118,11 @@ def set_setting(key: str, value: str):
     conn.close()
 
 
-def get_user(user_id):
+def get_user(user_id: int):
     conn = sqlite3.connect("kitobxon.db")
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT fullname, phone, school, grade, registered FROM users WHERE user_id = ?",
+        "SELECT fullname, phone, school, grade, registered, payment_status FROM users WHERE user_id = ?",
         (user_id,),
     )
     res = cursor.fetchone()
@@ -122,9 +130,32 @@ def get_user(user_id):
     return res
 
 
+def set_payment_status(user_id: int, status: str):
+    conn = sqlite3.connect("kitobxon.db")
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        INSERT INTO users (user_id, registered, payment_status)
+        VALUES (?, 0, ?)
+        ON CONFLICT(user_id) DO UPDATE SET payment_status = excluded.payment_status
+    """,
+        (user_id, status),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_user_fsm(user_id: int) -> FSMContext:
+    return FSMContext(
+        storage=dp.storage,
+        key=StorageKey(bot_id=bot.id, chat_id=user_id, user_id=user_id),
+    )
+
+
 # ==================== FSM (STATE) HOLATLAR ====================
 class RegState(StatesGroup):
     waiting_for_receipt = State()
+    waiting_for_approval = State()
     waiting_for_name = State()
     waiting_for_phone = State()
     waiting_for_school = State()
@@ -193,6 +224,17 @@ def edit_fields_keyboard():
     )
 
 
+def payment_review_keyboard(target_user_id: int):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay_ok_{target_user_id}"),
+                InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay_no_{target_user_id}"),
+            ]
+        ]
+    )
+
+
 user_keyboard = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="✏️ Ma'lumotlarni tahrirlash"), KeyboardButton(text="ℹ️ Ma'lumot")],
@@ -222,6 +264,16 @@ cancel_keyboard = ReplyKeyboardMarkup(
 )
 
 
+def build_payment_prompt() -> str:
+    card_info = html.escape(get_setting("card_info", DEFAULT_CARD_INFO))
+    return (
+        "📚 <b>Kitobxonlik tanlovi botiga xush kelibsiz!</b>\n\n"
+        "ℹ️ Ushbu bot orqali siz kitobxonlik tanlovida ishtirok etish uchun ro'yxatdan o'tishingiz mumkin.\n\n"
+        f"💳 <b>To'lov uchun karta ma'lumotlari:</b>\n{card_info}\n\n"
+        "👇 <b>Ro'yxatdan o'tishni boshlash uchun to'lov chekini (skrinshot, rasm yoki PDF fayl) shu yerga yuboring:</b>"
+    )
+
+
 async def start_user_flow(user_id: int, message: Message, state: FSMContext):
     await state.clear()
 
@@ -248,17 +300,24 @@ async def start_user_flow(user_id: int, message: Message, state: FSMContext):
             reply_markup=user_keyboard,
             parse_mode="HTML",
         )
-    else:
-        card_info = html.escape(get_setting("card_info", DEFAULT_CARD_INFO))
-        start_text = (
-            "📚 <b>Kitobxonlik tanlovi botiga xush kelibsiz!</b>\n\n"
-            "ℹ️ Ushbu bot orqali siz kitobxonlik tanlovida ishtirok etish uchun ro'yxatdan o'tishingiz mumkin.\n\n"
-            f"💳 <b>To'lov uchun karta ma'lumotlari:</b>\n{card_info}\n\n"
-            "👇 <b>Ro'yxatdan o'tishni boshlash uchun to'lov chekini (skrinshot, rasm yoki PDF fayl) shu yerga yuboring:</b>"
+    elif user and user[5] == "approved":
+        await state.set_state(RegState.waiting_for_name)
+        await message.answer(
+            "✅ To'lovingiz tasdiqlangan! Ro'yxatdan o'tishni davom ettirish uchun <b>Ism va Familiyangizni</b> kiriting:",
+            reply_markup=guest_keyboard,
+            parse_mode="HTML",
         )
+    elif user and user[5] == "pending":
+        await state.set_state(RegState.waiting_for_approval)
+        await message.answer(
+            "⏳ To'lov chekingiz adminga yuborilgan va ko'rib chiqilmoqda.\n"
+            "Admin tasdiqlaganidan so'ng ro'yxatdan o'tishingiz mumkin.",
+            reply_markup=guest_keyboard,
+        )
+    else:
         await state.set_state(RegState.waiting_for_receipt)
         await message.answer(
-            start_text,
+            build_payment_prompt(),
             reply_markup=guest_keyboard,
             parse_mode="HTML",
         )
@@ -338,6 +397,84 @@ async def verify_subscription(callback: CallbackQuery, state: FSMContext):
     else:
         await callback.message.delete()
         await start_user_flow(user_id, callback.message, state)
+
+
+# ==================== ADMIN: TO'LOV CHEKINI TASDIQLASH YOKI RAD ETISH ====================
+@router.callback_query(F.data.startswith("pay_ok_"))
+async def approve_payment_callback(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        return
+
+    target_id = int(callback.data.split("_")[2])
+    set_payment_status(target_id, "approved")
+
+    target_fsm = get_user_fsm(target_id)
+    await target_fsm.set_state(RegState.waiting_for_name)
+
+    old_caption = callback.message.caption or callback.message.text or ""
+    new_caption = f"{old_caption}\n\n✅ <b>HOLAT: TASDIQLANDI</b>"
+    try:
+        if callback.message.caption is not None:
+            await callback.message.edit_caption(caption=new_caption, parse_mode="HTML", reply_markup=None)
+        else:
+            await callback.message.edit_text(text=new_caption, parse_mode="HTML", reply_markup=None)
+    except Exception:
+        pass
+
+    try:
+        await bot.send_message(
+            chat_id=target_id,
+            text=(
+                "✅ <b>To'lov chekingiz admin tomonidan tasdiqlandi!</b>\n\n"
+                "Endi ro'yxatdan o'tish uchun <b>Ism va Familiyangizni</b> kiriting:"
+            ),
+            reply_markup=guest_keyboard,
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
+    await callback.answer("✅ Chek tasdiqlandi!")
+
+
+@router.callback_query(F.data.startswith("pay_no_"))
+async def reject_payment_callback(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        return
+
+    target_id = int(callback.data.split("_")[2])
+    set_payment_status(target_id, "none")
+
+    target_fsm = get_user_fsm(target_id)
+    await target_fsm.set_state(RegState.waiting_for_receipt)
+
+    old_caption = callback.message.caption or callback.message.text or ""
+    new_caption = f"{old_caption}\n\n❌ <b>HOLAT: RAD ETILDI</b>"
+    try:
+        if callback.message.caption is not None:
+            await callback.message.edit_caption(caption=new_caption, parse_mode="HTML", reply_markup=None)
+        else:
+            await callback.message.edit_text(text=new_caption, parse_mode="HTML", reply_markup=None)
+    except Exception:
+        pass
+
+    card_info = html.escape(get_setting("card_info", DEFAULT_CARD_INFO))
+    try:
+        await bot.send_message(
+            chat_id=target_id,
+            text=(
+                "❌ <b>To'lov chekingiz admin tomonidan rad etildi!</b>\n\n"
+                "Shu sababli hozircha ro'yxatdan o'ta olmaysiz. Iltimos, to'lovni to'g'ri amalga oshirib, "
+                "haqiqiy to'lov chekini (rasm yoki PDF) qaytadan yuboring:\n\n"
+                f"💳 <b>Karta ma'lumotlari:</b>\n{card_info}"
+            ),
+            reply_markup=guest_keyboard,
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
+    await callback.answer("❌ Chek rad etildi!")
 
 
 # ==================== ADMIN: KARTA VA MA'LUMOT MATNINI TAHRIRLASH ====================
@@ -496,11 +633,14 @@ async def process_delete_user(message: Message, state: FSMContext):
         conn.commit()
         conn.close()
 
+        target_fsm = get_user_fsm(target_id)
+        await target_fsm.clear()
+
         try:
             await bot.send_message(
                 target_id,
                 "⚠️ Siz admin tomonidan tanlov ro'yxatidan o'chirildingiz. Qaytadan ro'yxatdan o'tish uchun /start ni bosing.",
-                reply_markup=ReplyKeyboardRemove(),
+                reply_markup=guest_keyboard,
             )
         except Exception:
             pass
@@ -593,11 +733,15 @@ async def process_receipt(message: Message, state: FSMContext):
     username = f"@{user.username}" if user.username else "Mavjud emas"
     safe_name = html.escape(user.full_name)
 
+    set_payment_status(user.id, "pending")
+    await state.set_state(RegState.waiting_for_approval)
+
     admin_caption = (
         f"💳 <b>Yangi to'lov cheki keldi!</b>\n\n"
         f"👤 <b>Telegram nomi:</b> {safe_name}\n"
         f"🔗 <b>Username:</b> {username}\n"
-        f"🆔 <b>ID:</b> <code>{user.id}</code>"
+        f"🆔 <b>ID:</b> <code>{user.id}</code>\n\n"
+        f"👇 Chekni tasdiqlaysizmi yoki rad etasizmi?"
     )
 
     try:
@@ -606,6 +750,7 @@ async def process_receipt(message: Message, state: FSMContext):
                 chat_id=ADMIN_ID,
                 photo=message.photo[-1].file_id,
                 caption=admin_caption,
+                reply_markup=payment_review_keyboard(user.id),
                 parse_mode="HTML",
             )
         elif message.document:
@@ -613,15 +758,16 @@ async def process_receipt(message: Message, state: FSMContext):
                 chat_id=ADMIN_ID,
                 document=message.document.file_id,
                 caption=admin_caption,
+                reply_markup=payment_review_keyboard(user.id),
                 parse_mode="HTML",
             )
     except Exception as e:
         logging.error(f"Chekni adminga yuborishda xatolik: {e}")
 
-    await state.set_state(RegState.waiting_for_name)
     await message.answer(
-        "✅ To'lov chekingiz qabul qilindi va adminga yuborildi!\n\n"
-        "Endi ro'yxatdan o'tish uchun <b>Ism va Familiyangizni</b> kiriting:",
+        "⏳ <b>To'lov chekingiz adminga yuborildi!</b>\n\n"
+        "Admin chekingizni tasdiqlashini kuting. Tasdiqlangandan so'ng ro'yxatdan o'tishingiz mumkin.",
+        reply_markup=guest_keyboard,
         parse_mode="HTML",
     )
 
@@ -634,8 +780,25 @@ async def invalid_receipt(message: Message):
     )
 
 
+@router.message(RegState.waiting_for_approval)
+async def waiting_for_approval_msg(message: Message):
+    await message.answer(
+        "⏳ To'lov chekingiz hali admin tomonidan tekshirilmoqda. Tasdiqlanishini kuting..."
+    )
+
+
 @router.message(RegState.waiting_for_name)
 async def process_name(message: Message, state: FSMContext):
+    user = get_user(message.from_user.id)
+    if not user or user[5] != "approved":
+        await state.set_state(RegState.waiting_for_receipt)
+        await message.answer(
+            "⚠️ Avval to'lov chekini yuborib, admin tasdiqlashidan o'tishingiz kerak!\n\n"
+            + build_payment_prompt(),
+            parse_mode="HTML",
+        )
+        return
+
     if not message.text:
         await message.answer("❌ Iltimos, ism va familiyangizni matn ko'rinishida kiriting:")
         return
@@ -680,8 +843,8 @@ async def process_grade(message: Message, state: FSMContext):
     cursor = conn.cursor()
     cursor.execute(
         """
-        INSERT OR REPLACE INTO users (user_id, fullname, phone, school, grade, registered)
-        VALUES (?, ?, ?, ?, ?, 1)
+        INSERT OR REPLACE INTO users (user_id, fullname, phone, school, grade, registered, payment_status)
+        VALUES (?, ?, ?, ?, ?, 1, 'approved')
     """,
         (user_id, data["fullname"], data["phone"], data["school"], grade),
     )
