@@ -608,7 +608,7 @@ async def admin_webapp_url_start(message: Message, state: FSMContext):
     await message.answer(
         f"🌐 <b>Hozirgi Mini App havolasi:</b> <code>{html.escape(current)}</code>\n\n"
         "✏️ Yangi <b>https://</b> bilan boshlanadigan havolani yuboring\n"
-        "<i>(Masalan: https://sizning-botingiz.onrender.com)</i>:",
+        "<i>(Masalan: https://o-qituvch.onrender.com)</i>:",
         reply_markup=cancel_keyboard,
         parse_mode="HTML",
     )
@@ -1045,12 +1045,18 @@ MINI_APP_HTML = """<!DOCTYPE html>
     const tg = getTg();
     if (tg && tg.initData) return tg.initData;
     try {
-      const hash = window.location.hash.substring(1);
-      const params = new URLSearchParams(hash);
-      return params.get('tgWebAppData') || '';
-    } catch (e) {
-      return '';
-    }
+      const hashParams = new URLSearchParams(window.location.hash.substring(1));
+      if (hashParams.get('tgWebAppData')) return hashParams.get('tgWebAppData');
+    } catch (e) {}
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      if (searchParams.get('tgWebAppData')) return searchParams.get('tgWebAppData');
+    } catch (e) {}
+    try {
+      const stored = JSON.parse(sessionStorage.getItem('__telegram__initParams') || '{}');
+      if (stored.tgWebAppData) return stored.tgWebAppData;
+    } catch (e) {}
+    return '';
   }
 
   function closeWebApp() {
