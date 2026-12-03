@@ -967,13 +967,12 @@ async def save_or_remove_channel(message: Message, state: FSMContext):
 
 
 # ==================== MINI APP (TELEGRAM WEB APP) SERVER VA API ====================
-MINI_APP_HTML = """<!DOCTYPE html>
+MINI_APP_HTML = r"""<!DOCTYPE html>
 <html lang="uz">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Ro'yxatdan o'tish</title>
-<script src="https://telegram.org/js/telegram-web-app.js" async></script>
 <style>
   :root {
     --bg: var(--tg-theme-bg-color, #ffffff);
@@ -1016,7 +1015,7 @@ MINI_APP_HTML = """<!DOCTYPE html>
 
 <div id="locked" class="card center" style="display:none;">
   <h2>🔒 Kirish cheklangan</h2>
-  <p class="sub">Ro'yxatdan o'tish uchun avval botga to'lov chekini yuboring va admin tasdiqlashini kuting.</p>
+  <p id="locked-text" class="sub">Ro'yxatdan o'tish uchun avval botga to'lov chekini yuboring va admin tasdiqlashini kuting.</p>
 </div>
 
 <div id="form-box" style="display:none;">
@@ -1037,6 +1036,29 @@ MINI_APP_HTML = """<!DOCTYPE html>
 <script>
   let formFields = [];
 
+  window.onerror = function(msg) {
+    document.getElementById("loading").style.display = "none";
+    document.getElementById("load-err-text").textContent = "Skript xatosi: " + msg;
+    document.getElementById("error-box").style.display = "block";
+  };
+
+  function loadTelegramScript() {
+    try {
+      const s = document.createElement("script");
+      s.src = "https://telegram.org/js/telegram-web-app.js";
+      s.async = true;
+      s.onload = function() {
+        try {
+          if (window.Telegram && window.Telegram.WebApp) {
+            window.Telegram.WebApp.ready();
+            window.Telegram.WebApp.expand();
+          }
+        } catch (e) {}
+      };
+      document.head.appendChild(s);
+    } catch (e) {}
+  }
+
   function getTg() {
     return (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
   }
@@ -1046,17 +1068,17 @@ MINI_APP_HTML = """<!DOCTYPE html>
     if (tg && tg.initData) return tg.initData;
     try {
       const hashParams = new URLSearchParams(window.location.hash.substring(1));
-      if (hashParams.get('tgWebAppData')) return hashParams.get('tgWebAppData');
+      if (hashParams.get("tgWebAppData")) return hashParams.get("tgWebAppData");
     } catch (e) {}
     try {
       const searchParams = new URLSearchParams(window.location.search);
-      if (searchParams.get('tgWebAppData')) return searchParams.get('tgWebAppData');
+      if (searchParams.get("tgWebAppData")) return searchParams.get("tgWebAppData");
     } catch (e) {}
     try {
-      const stored = JSON.parse(sessionStorage.getItem('__telegram__initParams') || '{}');
+      const stored = JSON.parse(sessionStorage.getItem("__telegram__initParams") || "{}");
       if (stored.tgWebAppData) return stored.tgWebAppData;
     } catch (e) {}
-    return '';
+    return "";
   }
 
   function closeWebApp() {
@@ -1068,11 +1090,11 @@ MINI_APP_HTML = """<!DOCTYPE html>
     }
   }
 
-  async function fetchWithTimeout(url, options, timeoutMs = 12000) {
+  async function fetchWithTimeout(url, options, timeoutMs) {
     const controller = new AbortController();
-    const id = setTimeout(() => controller.abort(), timeoutMs);
+    const id = setTimeout(function() { controller.abort(); }, timeoutMs || 15000);
     try {
-      const res = await fetch(url, { ...options, signal: controller.signal });
+      const res = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
       clearTimeout(id);
       return res;
     } catch (err) {
@@ -1082,13 +1104,14 @@ MINI_APP_HTML = """<!DOCTYPE html>
   }
 
   function retryInit() {
-    document.getElementById('error-box').style.display = 'none';
-    document.getElementById('loading').style.display = 'block';
-    document.getElementById('loading').textContent = '⏳ Qayta ulanmoqda...';
+    document.getElementById("error-box").style.display = "none";
+    document.getElementById("loading").style.display = "block";
+    document.getElementById("loading").textContent = "⏳ Qayta ulanmoqda...";
     initApp(1);
   }
 
-  async function initApp(attempt = 1) {
+  async function initApp(attempt) {
+    attempt = attempt || 1;
     const tg = getTg();
     if (tg) {
       try { tg.ready(); tg.expand(); } catch (e) {}
@@ -1096,111 +1119,120 @@ MINI_APP_HTML = """<!DOCTYPE html>
 
     const initData = getInitData();
     if (!initData) {
-      document.getElementById('loading').style.display = 'none';
-      document.getElementById('locked').style.display = 'block';
+      document.getElementById("loading").style.display = "none";
+      document.getElementById("locked-text").textContent = "Bu sahifani faqat Telegram bot ichidagi tugma orqali oching.";
+      document.getElementById("locked").style.display = "block";
       return;
     }
 
     try {
-      const res = await fetchWithTimeout('/api/init', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ initData })
-      }, 12000);
+      const res = await fetchWithTimeout("/api/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: initData })
+      }, 15000);
 
       const data = await res.json();
-      document.getElementById('loading').style.display = 'none';
+      document.getElementById("loading").style.display = "none";
 
-      if (!data.ok || !data.approved) {
-        document.getElementById('locked').style.display = 'block';
+      if (!data.ok) {
+        document.getElementById("load-err-text").textContent = data.error || "Telegram tasdiqlanmadi. Render'da BOT_TOKEN ni tekshiring.";
+        document.getElementById("error-box").style.display = "block";
+        return;
+      }
+
+      if (!data.approved) {
+        document.getElementById("locked").style.display = "block";
         return;
       }
 
       formFields = data.fields || [];
       const saved = data.answers || {};
-      const container = document.getElementById('fields-container');
-      container.innerHTML = '';
+      const container = document.getElementById("fields-container");
+      container.innerHTML = "";
 
-      formFields.forEach(f => {
-        const div = document.createElement('div');
-        div.className = 'field';
-        const lbl = document.createElement('label');
+      formFields.forEach(function(f) {
+        const div = document.createElement("div");
+        div.className = "field";
+        const lbl = document.createElement("label");
         lbl.textContent = f.label;
-        const inp = document.createElement('input');
-        inp.id = 'fld_' + f.id;
-        inp.value = saved[f.label] || '';
-        if (f.type === 'number') {
-          inp.type = 'text';
-          inp.inputMode = 'numeric';
-          inp.placeholder = 'Faqat raqam kiriting';
-          inp.oninput = () => { inp.value = inp.value.replace(/[^0-9]/g, ''); };
-        } else if (f.type === 'tel') {
-          inp.type = 'tel';
-          inp.placeholder = '+998901234567';
-          inp.oninput = () => { inp.value = inp.value.replace(/[^0-9+]/g, ''); };
+        const inp = document.createElement("input");
+        inp.id = "fld_" + f.id;
+        inp.value = saved[f.label] || "";
+        if (f.type === "number") {
+          inp.type = "text";
+          inp.inputMode = "numeric";
+          inp.placeholder = "Faqat raqam kiriting";
+          inp.oninput = function() { inp.value = inp.value.replace(/[^0-9]/g, ""); };
+        } else if (f.type === "tel") {
+          inp.type = "tel";
+          inp.placeholder = "+998901234567";
+          inp.oninput = function() { inp.value = inp.value.replace(/[^0-9+]/g, ""); };
         } else {
-          inp.type = 'text';
-          inp.placeholder = f.label + ' kiriting';
+          inp.type = "text";
+          inp.placeholder = f.label + " kiriting";
         }
         div.appendChild(lbl);
         div.appendChild(inp);
         container.appendChild(div);
       });
 
-      document.getElementById('form-box').style.display = 'block';
+      document.getElementById("form-box").style.display = "block";
     } catch (e) {
       if (attempt < 2) {
-        document.getElementById('loading').textContent = '⏳ Server uyg\'onmoqda, kuting...';
-        setTimeout(() => initApp(attempt + 1), 1500);
+        document.getElementById("loading").textContent = "⏳ Server uyg'onmoqda, kuting...";
+        setTimeout(function() { initApp(attempt + 1); }, 1500);
         return;
       }
-      document.getElementById('loading').style.display = 'none';
-      document.getElementById('load-err-text').textContent = 'Serverga ulanish cho\'zilib ketdi. Internetni tekshirib qayta urining.';
-      document.getElementById('error-box').style.display = 'block';
+      document.getElementById("loading").style.display = "none";
+      document.getElementById("load-err-text").textContent = "Serverga ulanish cho'zilib ketdi. Internetni tekshirib qayta urining.";
+      document.getElementById("error-box").style.display = "block";
     }
   }
 
   async function submitForm() {
-    const errBox = document.getElementById('error-msg');
-    errBox.textContent = '';
+    const errBox = document.getElementById("error-msg");
+    errBox.textContent = "";
     const answers = {};
 
-    for (const f of formFields) {
-      const val = document.getElementById('fld_' + f.id).value.trim();
+    for (let i = 0; i < formFields.length; i++) {
+      const f = formFields[i];
+      const val = document.getElementById("fld_" + f.id).value.trim();
       if (!val) {
-        errBox.textContent = `Iltimos, "${f.label}" maydonini to'ldiring!`;
+        errBox.textContent = 'Iltimos, "' + f.label + '" maydonini to\'ldiring!';
         return;
       }
       answers[f.label] = val;
     }
 
-    const btn = document.getElementById('submit-btn');
+    const btn = document.getElementById("submit-btn");
     btn.disabled = true;
-    btn.textContent = '⏳ Saqlanmoqda...';
+    btn.textContent = "⏳ Saqlanmoqda...";
 
     try {
-      const res = await fetchWithTimeout('/api/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ initData: getInitData(), answers })
-      }, 12000);
+      const res = await fetchWithTimeout("/api/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: getInitData(), answers: answers })
+      }, 15000);
       const data = await res.json();
       if (data.ok) {
-        document.getElementById('form-box').style.display = 'none';
-        document.getElementById('success-box').style.display = 'block';
-        setTimeout(() => closeWebApp(), 1400);
+        document.getElementById("form-box").style.display = "none";
+        document.getElementById("success-box").style.display = "block";
+        setTimeout(function() { closeWebApp(); }, 1400);
       } else {
-        errBox.textContent = data.error || 'Xatolik yuz berdi.';
+        errBox.textContent = data.error || "Xatolik yuz berdi.";
         btn.disabled = false;
-        btn.textContent = '✅ Saqlash va ro\'yxatdan o\'tish';
+        btn.textContent = "✅ Saqlash va ro'yxatdan o'tish";
       }
     } catch (e) {
-      errBox.textContent = 'Serverga ulanishda xatolik. Qayta bosing.';
+      errBox.textContent = "Serverga ulanishda xatolik. Qayta bosing.";
       btn.disabled = false;
-      btn.textContent = '✅ Saqlash va ro\'yxatdan o\'tish';
+      btn.textContent = "✅ Saqlash va ro'yxatdan o'tish";
     }
   }
 
+  loadTelegramScript();
   initApp(1);
 </script>
 </body>
@@ -1253,11 +1285,11 @@ async def api_init(request: web.Request):
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"ok": False, "approved": False})
+        return web.json_response({"ok": False, "error": "Noto'g'ri so'rov"})
 
     tg_user = verify_telegram_webapp_user(body.get("initData", ""))
     if not tg_user or "id" not in tg_user:
-        return web.json_response({"ok": False, "approved": False})
+        return web.json_response({"ok": False, "error": "Telegram ma'lumoti tasdiqlanmadi (BOT_TOKEN ni tekshiring)"})
 
     user_id = int(tg_user["id"])
     user = get_user(user_id)
