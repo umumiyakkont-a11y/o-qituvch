@@ -27,10 +27,10 @@ from aiogram.types import (
 )
 
 # ==================== SOZLAMALAR ====================
-TOKEN = os.getenv("BOT_TOKEN", "SIZNING_BOT_TOKENINGIZNI_SHU_YERGA_YOZING")
+TOKEN = os.getenv("BOT_TOKEN", "SIZNING_BOT_TOKENINGIZNI_SHU_YERGA_YOZING").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8371392099"))
 
-DETECTED_WEBAPP_URL = (os.getenv("WEBAPP_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
+DETECTED_WEBAPP_URL = (os.getenv("WEBAPP_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
 
 DEFAULT_ABOUT_TEXT = (
     "📚 Kitobxonlik tanlovi botiga xush kelibsiz!\n\n"
@@ -530,9 +530,7 @@ async def admin_approve_payment(callback: CallbackQuery):
             chat_id=ADMIN_ID,
             text=(
                 "⚠️ <b>Diqqat! Mini App havolasi (https://) hali ulanmagan!</b>\n\n"
-                "Shu sababli foydalanuvchiga Mini App tugmasi bormadi. "
-                "Admin paneldagi <b>«🌐 Mini App havolasi»</b> tugmasini bosib <code>https://...</code> manzilni kiriting, "
-                "so'ng foydalanuvchi /start bossa tugma chiqadi."
+                "Admin paneldagi <b>«🌐 Mini App havolasi»</b> tugmasini bosib <code>https://...</code> manzilni kiriting."
             ),
             parse_mode="HTML",
         )
@@ -610,7 +608,7 @@ async def admin_webapp_url_start(message: Message, state: FSMContext):
     await message.answer(
         f"🌐 <b>Hozirgi Mini App havolasi:</b> <code>{html.escape(current)}</code>\n\n"
         "✏️ Yangi <b>https://</b> bilan boshlanadigan havolani yuboring\n"
-        "<i>(Masalan: https://sizning-botingiz.onrender.com yoki https://xxxxxx.lhr.life)</i>:",
+        "<i>(Masalan: https://sizning-botingiz.onrender.com)</i>:",
         reply_markup=cancel_keyboard,
         parse_mode="HTML",
     )
@@ -975,7 +973,7 @@ MINI_APP_HTML = """<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Ro'yxatdan o'tish</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://telegram.org/js/telegram-web-app.js" async></script>
 <style>
   :root {
     --bg: var(--tg-theme-bg-color, #ffffff);
@@ -1010,6 +1008,12 @@ MINI_APP_HTML = """<!DOCTYPE html>
 <body>
 <div id="loading" class="center">⏳ Yuklanmoqda...</div>
 
+<div id="error-box" class="card center" style="display:none;">
+  <h2>⚠️ Yuklashda xatolik</h2>
+  <p id="load-err-text" class="sub">Server bilan aloqa o'rnatilmadi.</p>
+  <button class="submit-btn" onclick="retryInit()">🔄 Qayta urinish</button>
+</div>
+
 <div id="locked" class="card center" style="display:none;">
   <h2>🔒 Kirish cheklangan</h2>
   <p class="sub">Ro'yxatdan o'tish uchun avval botga to'lov chekini yuboring va admin tasdiqlashini kuting.</p>
@@ -1031,19 +1035,73 @@ MINI_APP_HTML = """<!DOCTYPE html>
 </div>
 
 <script>
-  const tg = window.Telegram.WebApp;
-  tg.ready();
-  tg.expand();
-
   let formFields = [];
 
-  async function initApp() {
+  function getTg() {
+    return (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
+  }
+
+  function getInitData() {
+    const tg = getTg();
+    if (tg && tg.initData) return tg.initData;
     try {
-      const res = await fetch('/api/init', {
+      const hash = window.location.hash.substring(1);
+      const params = new URLSearchParams(hash);
+      return params.get('tgWebAppData') || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function closeWebApp() {
+    const tg = getTg();
+    if (tg && tg.close) {
+      tg.close();
+    } else {
+      window.close();
+    }
+  }
+
+  async function fetchWithTimeout(url, options, timeoutMs = 12000) {
+    const controller = new AbortController();
+    const id = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      clearTimeout(id);
+      return res;
+    } catch (err) {
+      clearTimeout(id);
+      throw err;
+    }
+  }
+
+  function retryInit() {
+    document.getElementById('error-box').style.display = 'none';
+    document.getElementById('loading').style.display = 'block';
+    document.getElementById('loading').textContent = '⏳ Qayta ulanmoqda...';
+    initApp(1);
+  }
+
+  async function initApp(attempt = 1) {
+    const tg = getTg();
+    if (tg) {
+      try { tg.ready(); tg.expand(); } catch (e) {}
+    }
+
+    const initData = getInitData();
+    if (!initData) {
+      document.getElementById('loading').style.display = 'none';
+      document.getElementById('locked').style.display = 'block';
+      return;
+    }
+
+    try {
+      const res = await fetchWithTimeout('/api/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ initData: tg.initData })
-      });
+        body: JSON.stringify({ initData })
+      }, 12000);
+
       const data = await res.json();
       document.getElementById('loading').style.display = 'none';
 
@@ -1085,7 +1143,14 @@ MINI_APP_HTML = """<!DOCTYPE html>
 
       document.getElementById('form-box').style.display = 'block';
     } catch (e) {
-      document.getElementById('loading').textContent = '❌ Server bilan aloqa xatosi.';
+      if (attempt < 2) {
+        document.getElementById('loading').textContent = '⏳ Server uyg\'onmoqda, kuting...';
+        setTimeout(() => initApp(attempt + 1), 1500);
+        return;
+      }
+      document.getElementById('loading').style.display = 'none';
+      document.getElementById('load-err-text').textContent = 'Serverga ulanish cho\'zilib ketdi. Internetni tekshirib qayta urining.';
+      document.getElementById('error-box').style.display = 'block';
     }
   }
 
@@ -1108,29 +1173,29 @@ MINI_APP_HTML = """<!DOCTYPE html>
     btn.textContent = '⏳ Saqlanmoqda...';
 
     try {
-      const res = await fetch('/api/submit', {
+      const res = await fetchWithTimeout('/api/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ initData: tg.initData, answers })
-      });
+        body: JSON.stringify({ initData: getInitData(), answers })
+      }, 12000);
       const data = await res.json();
       if (data.ok) {
         document.getElementById('form-box').style.display = 'none';
         document.getElementById('success-box').style.display = 'block';
-        setTimeout(() => tg.close(), 1400);
+        setTimeout(() => closeWebApp(), 1400);
       } else {
         errBox.textContent = data.error || 'Xatolik yuz berdi.';
         btn.disabled = false;
         btn.textContent = '✅ Saqlash va ro\'yxatdan o\'tish';
       }
     } catch (e) {
-      errBox.textContent = 'Serverga ulanishda xatolik.';
+      errBox.textContent = 'Serverga ulanishda xatolik. Qayta bosing.';
       btn.disabled = false;
       btn.textContent = '✅ Saqlash va ro\'yxatdan o\'tish';
     }
   }
 
-  initApp();
+  initApp(1);
 </script>
 </body>
 </html>
